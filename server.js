@@ -3632,7 +3632,7 @@ Scores: ${Object.entries(qGraderScores || {}).map(([key, value]) => `${key}: ${v
     }
 
     const message = await anthropic.messages.create({
-      model: 'claude-opus-4-1',
+      model: 'claude-opus-4-8',
       max_tokens: 500,
       messages: [
         {
