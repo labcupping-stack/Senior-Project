@@ -1,161 +1,81 @@
 # Email Configuration Setup Guide
 
-## Problem
-Invitation emails are not being sent when creating new users. This is commonly due to Gmail's security requirements or missing environment variables.
+The backend sends invitation emails through SendGrid using `@sendgrid/mail`.
+Configure these settings on the backend service, not just the frontend service.
+Gmail app passwords, Nodemailer, `EMAIL_SERVICE`, and `NODEMAILER_EMAIL` are
+not used by the current invitation email implementation.
 
-## Solution
+## Configure SendGrid
 
-### Option 1: Use Gmail with App Password (Recommended)
+1. Sign in to [SendGrid](https://app.sendgrid.com/).
+2. Under Settings > Sender Authentication, verify the sender email address or
+   authenticate its domain. The address used for `EMAIL_FROM` must be authorized
+   by the same SendGrid account as the API key.
+3. Under Settings > API Keys, create a key with Mail Send permission. Copy the
+   complete key when it is displayed; SendGrid only shows it once.
+4. In the Render dashboard, open the backend service and select Environment.
+   Set the following values:
 
-**Prerequisites:**
-- Gmail account with 2-Factor Authentication enabled
-- Access to Google Account settings
-
-**Steps:**
-
-1. **Enable 2FA on your Gmail account:**
-   - Go to: https://myaccount.google.com/security
-   - Enable 2-Step Verification
-
-2. **Generate an App Password:**
-   - Go to: https://myaccount.google.com/apppasswords
-   - Select "Mail" and "Windows Computer" (or your device)
-   - Google will generate a 16-character password
-   - Copy this password
-
-3. **Set Environment Variables on Render:**
-   - Go to: https://dashboard.render.com/
-   - Select your backend service
-   - Go to "Environment" tab
-   - Add/Update these variables:
-     ```
-     NODEMAILER_EMAIL = your-email@gmail.com
-     NODEMAILER_EMAIL_PASSWORD = xxxx xxxx xxxx xxxx (the 16-char app password)
-     EMAIL_SERVICE = gmail
-     ```
-   - Click "Save Changes"
-   - Render will automatically redeploy
-
-### Option 2: Use SendGrid (Alternative)
-
-1. **Create SendGrid Account:**
-   - Sign up at: https://sendgrid.com
-
-2. **Get API Key:**
-   - Go to Settings → API Keys
-   - Create a new API key
-
-3. **Set Environment Variables:**
-   - On Render dashboard, set:
-     ```
-     EMAIL_SERVICE = sendgrid
-     SENDGRID_API_KEY = SG.your-api-key-here
-     NODEMAILER_EMAIL = no-reply@yourdomain.com
-     ```
-
-### Option 3: Use Outlook/Hotmail
-
-1. **Set Environment Variables:**
-   - On Render dashboard, set:
-     ```
-     NODEMAILER_EMAIL = your-email@outlook.com
-     NODEMAILER_EMAIL_PASSWORD = your-outlook-password
-     EMAIL_SERVICE = outlook365
-     ```
-
-## Testing Email Configuration
-
-Once you've set the environment variables:
-
-1. **Restart the backend service:**
-   - On Render: Go to Services → backend → Manual Deploy
-
-2. **Create a new user via the admin panel**
-
-3. **Check the backend logs:**
-   - Go to Render → backend service → Logs
-   - Look for:
-     - ✅ "Email transporter ready" = Configuration is correct
-     - 🔴 "Email transporter verification failed" = Check credentials
-     - ❌ "Email send failed" = Check logs for specific error
-
-4. **Check the email spam folder** in case it goes there
-
-## Common Issues & Solutions
-
-### "Invalid login: 535-5.7.8 Username and password not accepted"
-- **Cause:** Wrong credentials or Gmail account doesn't have 2FA
-- **Solution:** Use App Password (Option 1) instead of regular password
-
-### "Cannot find module 'nodemailer'"
-- **Cause:** Package not installed
-- **Solution:** Run `npm install nodemailer` (already in package.json)
-
-### "Service gmail not recognized"
-- **Cause:** Typo in EMAIL_SERVICE variable
-- **Solution:** Ensure it's exactly `gmail` (lowercase)
-
-### Email sends but lands in spam
-- **Cause:** Email headers or content triggers spam filters
-- **Solution:** Add SPF/DKIM records if using custom domain
-
-## Manual Testing
-
-You can test email sending from the backend by creating a test endpoint. Add this to `server.js`:
-
-```javascript
-app.get('/test-email', async (req, res) => {
-  try {
-    const nodemailer = require('nodemailer');
-    const transporter = nodemailer.createTransport({
-      service: process.env.EMAIL_SERVICE || 'gmail',
-      auth: {
-        user: process.env.NODEMAILER_EMAIL,
-        pass: process.env.NODEMAILER_EMAIL_PASSWORD,
-      },
-    });
-
-    await transporter.sendMail({
-      from: process.env.NODEMAILER_EMAIL,
-      to: 'test@example.com',
-      subject: 'Test Email',
-      text: 'If you see this, email is working!',
-    });
-
-    res.json({ message: 'Test email sent' });
-  } catch (error) {
-    res.status(500).json({ error: error.message });
-  }
-});
-```
-
-Then visit: `https://your-backend-url/test-email` to test.
-
-## Debugging Steps
-
-1. **Check environment variables are set:**
-   ```javascript
-   console.log('NODEMAILER_EMAIL:', process.env.NODEMAILER_EMAIL);
-   console.log('EMAIL_SERVICE:', process.env.EMAIL_SERVICE || 'gmail');
+   ```text
+   SENDGRID_API_KEY=your-complete-sendgrid-api-key
+   EMAIL_FROM=your-verified-sender@example.com
+   APP_URL=https://your-frontend.example.com
    ```
 
-2. **Enable detailed logging:**
-   - Add `console.log()` statements in the email sending code (already done in latest version)
+5. Save the environment changes and deploy or restart the backend so it uses
+   the new values. Keep the API key private; never commit it or share it in
+   logs or chat.
 
-3. **Check backend logs in Render:**
-   - Look for green ✅ or red 🔴 indicators
+`SENDGRID_API_KEY` is required for sending email. Without it, the backend skips
+the send. `EMAIL_FROM` defaults to `noreply@cuppinghub.com`, which must be a
+verified sender to work. For the user-creation invitation, `APP_URL` supplies
+the login link and defaults to `http://localhost:3000`; set it to the public
+frontend URL in production.
 
-4. **Check Gmail/Outlook account:**
-   - Look for "Suspicious activity" or "New device" alerts
-   - May need to approve the new application
+## Test An Invitation
 
-## Current Status
+1. Create a test user from the admin panel after the backend deploy completes.
+2. Check the backend service logs for `Email sent successfully via SendGrid`.
+   This means SendGrid accepted the request, not that the email reached the
+   inbox. Check SendGrid Email Activity and the recipient's spam folder if
+   the message does not arrive.
+3. Confirm that the login link points to the frontend and that the user can
+   sign in.
 
-The backend has been updated with:
-- ✅ Better error logging with emoji indicators
-- ✅ Transporter verification with `transporter.verify()`
-- ✅ Detailed error messages showing error code and full error object
-- ✅ HTML email template for better formatting
-- ✅ Non-blocking email errors (won't fail user creation if email fails)
+The backend creates the user before attempting delivery. Email failures are
+non-blocking, so a successful user-creation response does not guarantee the
+invitation was sent. Check whether the user already exists before retrying
+creation; use the application's password recovery process when appropriate.
+Invitation emails currently include the supplied password, so recipients
+should change it after signing in.
 
-Next step: Set the `NODEMAILER_EMAIL` and `NODEMAILER_EMAIL_PASSWORD` environment variables on Render.
+## Troubleshooting
+
+### Unauthorized
+
+The log `SENDGRID_API_KEY: ***SET***` only confirms that a value is present;
+it does not validate the key. Check that the backend service has the complete,
+current SendGrid API key, without accidental quotes or whitespace, and that
+the key has Mail Send permission. If needed, create a new key, update the
+backend environment, and redeploy. Check SendGrid account status or access
+restrictions if the new key is still rejected.
+
+### Sender Not Verified
+
+Verify `EMAIL_FROM` in SendGrid Sender Authentication, or use an address on
+an authenticated domain. It must match an identity authorized by the account
+associated with the API key.
+
+### Email Skipped
+
+The backend logs `SENDGRID_API_KEY not configured` when the variable is absent.
+Set it on the backend service and redeploy.
+
+### Accepted But Not Delivered
+
+Review SendGrid Email Activity, recipient suppression lists, and the spam
+folder. For a custom sending domain, configure SPF and DKIM as directed by
+SendGrid.
+
+For more information, see the [SendGrid API key guide](https://www.twilio.com/docs/sendgrid/ui/account-and-settings/api-keys)
+and [Mail Send API documentation](https://www.twilio.com/docs/sendgrid/api-reference/mail-send/mail-send).
