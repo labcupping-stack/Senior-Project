@@ -9,7 +9,7 @@ import { Label } from '../ui/Label';
 import { Input } from '../ui/Input';
 import { Select } from '../ui/Select';
 import { Modal } from '../ui/Modal';
-import { ChevronLeft, Edit, CheckCircle, Award, Flag, TrendingUp, TrendingDown, ClipboardPaste, AlertTriangle, LogOut, Coffee, Trophy, Sparkles, BarChart2, Upload, FileSpreadsheet, AlertCircle } from 'lucide-react';
+import { ChevronLeft, Edit, Check, X, CheckCircle, Award, Flag, TrendingUp, TrendingDown, ClipboardPaste, AlertTriangle, LogOut, Coffee, Trophy, Sparkles, BarChart2, Upload, Download, FileSpreadsheet, AlertCircle } from 'lucide-react';
 import { useNavigate, useLocation } from 'react-router-dom';
 
 // Coffee Cup Logo with Continuous Evaporation Animation
@@ -305,6 +305,8 @@ const parseBulkScoreCsv = (text: string, samples: CoffeeSample[]) => {
         const matchedSample = sampleReference ? resolveSampleMatch(sampleReference, samples) : null;
         if (!matchedSample) {
             validationErrors.push(`Sample "${sampleReference || 'unknown'}" was not found in the selected event.`);
+        } else if (matchedSample.isLocked) {
+            validationErrors.push('Judgement is already locked for this sample.');
         }
 
         const values = {} as Record<keyof ScoreAdjustments, number>;
@@ -317,7 +319,7 @@ const parseBulkScoreCsv = (text: string, samples: CoffeeSample[]) => {
             }
 
             const parsedValue = Number(rawValue);
-            if (Number.isNaN(parsedValue)) {
+            if (!Number.isFinite(parsedValue)) {
                 validationErrors.push(`${field.label} must be a number.`);
                 values[field.key] = Number.NaN;
                 return;
@@ -366,7 +368,7 @@ const AtAGlanceMetrics: React.FC<{ sample: CoffeeSample, stats: any, graderCount
     );
 };
 
-const ScoreHeatmap: React.FC<{ comparisonData: Array<Record<string, any> & { attribute: string; average: number; stdDev: number }>, graders: User[] }> = ({ comparisonData, graders }) => {
+const ScoreHeatmap: React.FC<{ comparisonData: Array<Record<string, any> & { attribute: string; scoreKey: keyof ScoreAdjustments; average: number; stdDev: number }>, graders: User[], headJudgeScores: ScoreAdjustments }> = ({ comparisonData, graders, headJudgeScores }) => {
     return (
         <Card title="Score Consensus Heatmap">
             <div className="overflow-x-auto border border-border rounded-lg">
@@ -374,6 +376,7 @@ const ScoreHeatmap: React.FC<{ comparisonData: Array<Record<string, any> & { att
                     <thead className="bg-background"><tr className="border-b border-border">
                         <th className="p-3 font-semibold">Attribute</th>
                         {graders.map(g => <th key={g.id} className="p-3 font-semibold text-center">{g.name}</th>)}
+                        <th className="p-3 font-semibold text-center">Head Judge</th>
                         <th className="p-3 font-semibold text-center">Avg</th>
                         <th className="p-3 font-semibold text-center">Variance</th>
                     </tr></thead>
@@ -404,6 +407,7 @@ const ScoreHeatmap: React.FC<{ comparisonData: Array<Record<string, any> & { att
                                     
                                     return <td key={g.id} className={`p-3 text-center tabular-nums transition-colors duration-200 ${cellClass}`}>{Number(score).toFixed(2)}</td>;
                                 })}
+                                <td className="p-3 text-center tabular-nums">{headJudgeScores[row.scoreKey].toFixed(2)}</td>
                                 <td className="p-3 text-center font-semibold tabular-nums bg-gray-50">{row.average.toFixed(2)}</td>
                                 <td className="p-3 text-center tabular-nums font-medium text-xs bg-gray-50">{varianceIcon}</td>
                             </tr>
@@ -454,13 +458,61 @@ const QualitativeInsights: React.FC<{ scoresForSample: ScoreSheet[], graders: Us
     );
 };
 
-const FinalizationPanel: React.FC<{ sample: CoffeeSample, avgScore: number, descriptorProfile: string, onUpdateAdjudication: (data: AdjudicationData) => void, onBack: () => void, aiAnalysis?: string, appData?: AppData, event?: CuppingEvent }> = ({ sample, avgScore, descriptorProfile, onUpdateAdjudication, onBack, aiAnalysis, appData, event }) => {
+const ScoreInput: React.FC<{ value: number; onValueChange: (value: number) => void; min: number; max: number; id?: string; label?: string; className?: string; disabled?: boolean; onEditStart?: () => void; onCancel?: () => void }> = ({ value, onValueChange, min, max, id, label, className, disabled, onEditStart, onCancel }) => {
+    const [draft, setDraft] = useState<string | null>(null);
+    const isValid = (text: string) => {
+        if (!/^\d+(?:\.\d{0,2})?$/.test(text)) return false;
+        const number = Number(text);
+        return number >= min && number <= max;
+    };
+
+    return (
+        <div className="flex items-center gap-1">
+        <input
+            id={id}
+            aria-label={label}
+            aria-invalid={draft !== null && draft !== '' && !isValid(draft)}
+            type="text"
+            inputMode="decimal"
+            value={draft ?? value.toFixed(2)}
+            disabled={disabled}
+            className={className}
+            onFocus={() => { setDraft(value.toFixed(2)); onEditStart?.(); }}
+            onChange={event => {
+                const text = event.target.value;
+                setDraft(text);
+                if (isValid(text)) onValueChange(Number(text));
+            }}
+            onBlur={() => {
+                setDraft(null);
+            }}
+            onKeyDown={event => {
+                if (onCancel && event.key === 'Enter') {
+                    event.preventDefault();
+                    if (draft !== null && isValid(draft)) { setDraft(null); event.currentTarget.blur(); }
+                } else if (onCancel && event.key === 'Escape') {
+                    event.preventDefault();
+                    onCancel();
+                    setDraft(null);
+                    event.currentTarget.blur();
+                }
+            }}
+        />
+        {onCancel && draft !== null && (
+            <>
+                <button type="button" title="Confirm score" aria-label={`Confirm ${label || 'score'}`} disabled={!isValid(draft)} onMouseDown={event => event.preventDefault()} onClick={() => setDraft(null)} className="p-1 text-green-700 hover:bg-green-100 rounded disabled:opacity-40"><Check size={16} /></button>
+                <button type="button" title="Cancel score edit" aria-label={`Cancel ${label || 'score'} edit`} onMouseDown={event => event.preventDefault()} onClick={() => { onCancel(); setDraft(null); }} className="p-1 text-red-700 hover:bg-red-100 rounded"><X size={16} /></button>
+            </>
+        )}
+        </div>
+    );
+};
+
+const FinalizationPanel: React.FC<{ sample: CoffeeSample, avgScore: number, qGraderCount: number, descriptorProfile: string, adjustedScores: ScoreAdjustments, setAdjustedScores: React.Dispatch<React.SetStateAction<ScoreAdjustments>>, onUpdateAdjudication: (data: AdjudicationData) => void, onBack: () => void, aiAnalysis?: string, appData?: AppData, event?: CuppingEvent }> = ({ sample, avgScore, qGraderCount, descriptorProfile, adjustedScores, setAdjustedScores, onUpdateAdjudication, onBack, aiAnalysis, appData, event }) => {
     const [gradeLevel, setGradeLevel] = useState<string>(sample.gradeLevel || getGradeFromScore(avgScore));
     const [headJudgeNotes, setHeadJudgeNotes] = useState<string>(sample.headJudgeNotes || '');
+    const scoresBeforeEdit = React.useRef<ScoreAdjustments>(adjustedScores);
     
-    // Head Judge score sheet values start from a neutral baseline.
-    const [adjustedScores, setAdjustedScores] = useState<ScoreAdjustments>(defaultScoreAdjustments);
-
     const existingHeadJudgeScore = useMemo(() => {
         if (!appData || !event) return null;
 
@@ -469,6 +521,7 @@ const FinalizationPanel: React.FC<{ sample: CoffeeSample, avgScore: number, desc
         );
 
         const submittedByHeadJudge = submittedForSample.filter(s => {
+            if (String(s.qGraderId).startsWith('HJ-')) return true;
             const scorer = appData.users.find(u => String(u.id) === String(s.qGraderId));
             return Boolean(scorer?.roles?.includes(Role.HEAD_JUDGE));
         });
@@ -477,11 +530,62 @@ const FinalizationPanel: React.FC<{ sample: CoffeeSample, avgScore: number, desc
         return submittedByHeadJudge[submittedByHeadJudge.length - 1];
     }, [appData, event, sample.id]);
     
-    // Calculate final score based on adjusted scores (same formula as Q Grader)
-    const calculatedFinalScore = useMemo(() => {
-        const sum = Object.values(adjustedScores).reduce((a, b) => a + b, 0);
-        return sum;
+    // Head Judge own score is the sum of slider attributes.
+    const calculatedHeadJudgeScore = useMemo(() => {
+        return calculateFinalScoreFromValues(adjustedScores);
     }, [adjustedScores]);
+
+    const calculatedFinalAverageScore = useMemo(() => {
+        if (qGraderCount <= 0) return calculatedHeadJudgeScore;
+        const qGraderTotal = avgScore * qGraderCount;
+        return (qGraderTotal + calculatedHeadJudgeScore) / (qGraderCount + 1);
+    }, [avgScore, qGraderCount, calculatedHeadJudgeScore]);
+
+    const applyHeadJudgeScoreTarget = useCallback((targetScore: number) => {
+        const clampedTarget = Math.max(0, Math.min(100, targetScore));
+        setAdjustedScores(prev => {
+            const currentTotal = calculateFinalScoreFromValues(prev);
+            const keys = BULK_SCORE_FIELDS.map(field => field.key);
+
+            if (currentTotal <= 0.0001) {
+                const cents = Math.round(clampedTarget * 100);
+                const baseCents = Math.floor(cents / keys.length);
+                const extraCents = cents % keys.length;
+                const next = {} as ScoreAdjustments;
+                keys.forEach((key, index) => {
+                    next[key] = (baseCents + (index < extraCents ? 1 : 0)) / 100;
+                });
+                return next;
+            }
+
+            const scaleFactor = clampedTarget / currentTotal;
+            const scaled = {} as ScoreAdjustments;
+            keys.forEach(key => {
+                scaled[key] = Math.max(0, Math.min(10, Number((prev[key] * scaleFactor).toFixed(2))));
+            });
+
+            let remainder = Number((clampedTarget - calculateFinalScoreFromValues(scaled)).toFixed(2));
+            const adjustOrder: (keyof ScoreAdjustments)[] = ['overall', 'flavor', 'aftertaste', 'acidity', 'body', 'balance', 'fragrance', 'uniformity', 'cleanCup', 'sweetness'];
+
+            for (const key of adjustOrder) {
+                if (Math.abs(remainder) <= 0.001) break;
+
+                const current = scaled[key];
+                const roomUp = 10 - current;
+                const roomDown = current;
+                const adjustment = remainder > 0
+                    ? Math.min(remainder, roomUp)
+                    : Math.max(remainder, -roomDown);
+
+                if (Math.abs(adjustment) > 0.0001) {
+                    scaled[key] = Number((current + adjustment).toFixed(2));
+                    remainder = Number((remainder - adjustment).toFixed(2));
+                }
+            }
+
+            return scaled;
+        });
+    }, []);
 
     // Reset form state when sample changes and prefill from any saved Head Judge decision
     useEffect(() => {
@@ -515,13 +619,13 @@ const FinalizationPanel: React.FC<{ sample: CoffeeSample, avgScore: number, desc
         }
     }, [aiAnalysis]);
 
-    const showJustification = useMemo(() => Math.abs(calculatedFinalScore - avgScore) > 0.01, [calculatedFinalScore, avgScore]);
+    const showJustification = useMemo(() => Math.abs(calculatedFinalAverageScore - avgScore) > 0.01, [calculatedFinalAverageScore, avgScore]);
 
     const handleSubmit = (e: React.FormEvent) => {
         e.preventDefault();
-        console.log('HeadJudge Finalization: Save & Lock clicked', { calculatedFinalScore, gradeLevel, headJudgeNotes });
+        console.log('HeadJudge Finalization: Save & Lock clicked', { calculatedHeadJudgeScore, calculatedFinalAverageScore, gradeLevel, headJudgeNotes });
         onUpdateAdjudication({
-            score: calculatedFinalScore,
+            score: calculatedHeadJudgeScore,
             grade: gradeLevel,
             notes: headJudgeNotes,
             scores: adjustedScores,
@@ -570,49 +674,61 @@ const FinalizationPanel: React.FC<{ sample: CoffeeSample, avgScore: number, desc
                             </div>
                         </div>
                         <div className="grid grid-cols-2 gap-4">
-                            {['fragrance', 'flavor', 'aftertaste', 'acidity', 'body', 'balance'].map(score => (
-                                <div key={score} className="space-y-1">
-                                    <label className="text-xs font-semibold text-gray-700 capitalize">{score}</label>
+                                                        {BULK_SCORE_FIELDS.map(({ key, label }) => (
+                                                                <div key={key} className="space-y-1">
+                                                                        <label htmlFor={`head-judge-${key}`} className="text-xs font-semibold text-gray-700">{label}</label>
                                     <div className="flex items-center gap-2">
-                                        <input type="range" min="0" max="10" step="0.01" value={adjustedScores[score as keyof typeof adjustedScores]} onChange={(e) => setAdjustedScores({...adjustedScores, [score]: parseFloat(e.target.value)})} className="flex-1" />
-                                        <input type="number" min="0" max="10" step="0.01" value={adjustedScores[score as keyof typeof adjustedScores]} onChange={(e) => {
-                                          const val = e.target.value;
-                                          if (val === '') {
-                                            setAdjustedScores({...adjustedScores, [score]: 0});
-                                          } else {
-                                            const numVal = parseFloat(val);
-                                            if (!isNaN(numVal) && numVal >= 0 && numVal <= 10) setAdjustedScores({...adjustedScores, [score]: numVal});
-                                          }
-                                        }} className="w-16 px-2 py-1 text-xs border border-border rounded text-right font-bold text-primary focus:ring-primary focus:border-primary" />
-                                    </div>
-                                </div>
-                            ))}
-                            {['uniformity', 'cleanCup', 'sweetness', 'overall'].map(score => (
-                                <div key={score} className="space-y-1">
-                                    <label className="text-xs font-semibold text-gray-700 capitalize">{score === 'cleanCup' ? 'Clean Cup' : score === 'uniformity' ? 'Uniformity' : score === 'sweetness' ? 'Sweetness' : 'Overall'}</label>
-                                    <div className="flex items-center gap-2">
-                                        <input type="range" min="0" max="10" step="0.01" value={adjustedScores[score as keyof typeof adjustedScores]} onChange={(e) => setAdjustedScores({...adjustedScores, [score]: parseFloat(e.target.value)})} className="flex-1" />
-                                        <input type="number" min="0" max="10" step="0.01" value={adjustedScores[score as keyof typeof adjustedScores]} onChange={(e) => {
-                                          const val = e.target.value;
-                                          if (val === '') {
-                                            setAdjustedScores({...adjustedScores, [score]: 0});
-                                          } else {
-                                            const numVal = parseFloat(val);
-                                            if (!isNaN(numVal) && numVal >= 0 && numVal <= 10) setAdjustedScores({...adjustedScores, [score]: numVal});
-                                          }
-                                        }} className="w-16 px-2 py-1 text-xs border border-border rounded text-right font-bold text-primary focus:ring-primary focus:border-primary" />
+                                                                                <input aria-label={`${label} slider`} type="range" min="0" max="10" step="0.01" value={adjustedScores[key]} onChange={event => setAdjustedScores(previous => ({ ...previous, [key]: Number(event.target.value) }))} className="flex-1 min-w-0" />
+                                                                                <ScoreInput id={`head-judge-${key}`} min={0} max={10} value={adjustedScores[key]} onValueChange={value => setAdjustedScores(previous => ({ ...previous, [key]: value }))} className="w-16 px-2 py-1 text-xs border border-border rounded text-right font-bold text-primary focus:ring-primary focus:border-primary" />
                                     </div>
                                 </div>
                             ))}
                         </div>
-                        <div className="mt-3 p-2 bg-white rounded text-sm text-gray-700">
-                            <p>Submitted Head Judge Score: <span className="font-bold text-primary">{calculatedFinalScore.toFixed(2)}</span></p>
+                        <div className="mt-3 p-3 bg-white rounded border border-border space-y-3">
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <div>
+                                    <Label htmlFor="headJudgeOwnScore">Head Judge Own Score</Label>
+                                    <ScoreInput
+                                        id="headJudgeOwnScore"
+                                        label="Head Judge Own Score"
+                                        min={0}
+                                        max={100}
+                                        value={calculatedHeadJudgeScore}
+                                        onEditStart={() => { scoresBeforeEdit.current = adjustedScores; }}
+                                        onCancel={() => setAdjustedScores(scoresBeforeEdit.current)}
+                                        onValueChange={applyHeadJudgeScoreTarget}
+                                        className="w-full p-2 border border-border rounded-md focus:ring-1 focus:ring-primary focus:border-primary bg-background"
+                                    />
+                                </div>
+                                <div>
+                                    <Label htmlFor="finalAverageScore">Final Average Score</Label>
+                                    <ScoreInput
+                                        id="finalAverageScore"
+                                        label="Final Average Score"
+                                        min={Number(((avgScore * qGraderCount) / (qGraderCount + 1)).toFixed(2))}
+                                        max={Number(((avgScore * qGraderCount + 100) / (qGraderCount + 1)).toFixed(2))}
+                                        value={calculatedFinalAverageScore}
+                                        onEditStart={() => { scoresBeforeEdit.current = adjustedScores; }}
+                                        onCancel={() => setAdjustedScores(scoresBeforeEdit.current)}
+                                        className="w-full p-2 border border-border rounded-md focus:ring-1 focus:ring-primary focus:border-primary bg-background disabled:bg-gray-100 disabled:cursor-not-allowed"
+                                        onValueChange={targetAverage => {
+                                            const requiredHeadJudgeScore = (targetAverage * (qGraderCount + 1)) - (avgScore * qGraderCount);
+                                            applyHeadJudgeScoreTarget(Math.round(requiredHeadJudgeScore * 100) / 100);
+                                        }}
+                                    />
+                                    <p className="text-xs text-gray-600 mt-1">Available: {((avgScore * qGraderCount) / (qGraderCount + 1)).toFixed(2)} - {((avgScore * qGraderCount + 100) / (qGraderCount + 1)).toFixed(2)}</p>
+                                </div>
+                            </div>
+                            <p className="text-xs text-gray-600">
+                                Current formula: ({qGraderCount} Q Grader total + Head Judge own score) / {qGraderCount + 1}.
+                            </p>
                         </div>
                     </div>
-                    <div>
-                        <Label htmlFor="finalScore">Submitted Head Judge Score</Label>
-                        <Input id="finalScore" type="number" step="0.01" value={calculatedFinalScore.toFixed(2)} disabled className="bg-gray-100 cursor-not-allowed" />
-                    </div>
+                    {showJustification && (
+                        <div className="text-xs text-blue-700 bg-blue-50 border border-blue-200 rounded-md p-2">
+                            Final average will be recalculated using the Head Judge own score and submitted Q Grader average.
+                        </div>
+                    )}
                     <div>
                         <Label htmlFor="gradeLevel">Grade Level</Label>
                         <Select id="gradeLevel" value={gradeLevel} onChange={e => setGradeLevel(e.target.value)} required>
@@ -638,16 +754,44 @@ const FinalizationPanel: React.FC<{ sample: CoffeeSample, avgScore: number, desc
 interface AdjudicationCockpitProps { sample: CoffeeSample; appData: AppData; event: CuppingEvent; onBack: () => void; onUpdateAdjudication: (sampleId: string, finalData: AdjudicationData) => void; onAIAnalyze: () => void; isAILoading: boolean; aiAnalysis?: string; }
 
 const AdjudicationCockpit: React.FC<AdjudicationCockpitProps> = ({ sample, appData, event, onBack, onUpdateAdjudication, onAIAnalyze, isAILoading, aiAnalysis }) => {
+    const [adjustedScores, setAdjustedScores] = useState<ScoreAdjustments>(defaultScoreAdjustments);
     const scoresForSample = useMemo(() => appData.scores.filter(s => String(s.sampleId) === String(sample.id) && String(s.eventId) === String(event.id) && s.isSubmitted), [appData.scores, sample.id, event.id]);
-    const graders = useMemo(() => appData.users.filter(u => scoresForSample.some(s => String(s.qGraderId) === String(u.id))), [appData.users, scoresForSample]);
+    const qGraderScoresForSample = useMemo(() => scoresForSample.filter(s => !String(s.qGraderId).startsWith('HJ-')), [scoresForSample]);
+    const graders = useMemo(() => {
+        const uniqueScorerIds = Array.from(new Set(scoresForSample.map(score => String(score.qGraderId))));
+        const resolvedGraders: User[] = [];
+
+        uniqueScorerIds.forEach((graderId) => {
+            const found = appData.users.find(user => String(user.id) === graderId);
+            if (found) {
+                resolvedGraders.push(found);
+                return;
+            }
+
+            const fallbackName = graderId.startsWith('HJ-') ? 'Head Judge' : `Scorer ${graderId}`;
+            resolvedGraders.push({
+                id: graderId,
+                name: fallbackName,
+                email: `${graderId}@local.placeholder`,
+                roles: graderId.startsWith('HJ-') ? [Role.HEAD_JUDGE] : [Role.Q_GRADER],
+                status: 'Active',
+                lastLogin: new Date(0).toISOString(),
+            });
+        });
+
+        return resolvedGraders;
+    }, [appData.users, scoresForSample]);
     const scoreAttributes: (keyof Omit<ScoreSheet['scores'], 'finalScore' | 'taints' | 'faults'>)[] = ['fragrance', 'flavor', 'aftertaste', 'acidity', 'body', 'balance', 'uniformity', 'cleanCup', 'sweetness', 'overall'];
 
-    const overallStats = useMemo(() => calculateStats(scoresForSample.map(s => s.scores.finalScore)), [scoresForSample]);
+    const overallStats = useMemo(() => {
+        const baselineScores = qGraderScoresForSample.length > 0 ? qGraderScoresForSample : scoresForSample;
+        return calculateStats(baselineScores.map(s => s.scores.finalScore));
+    }, [scoresForSample, qGraderScoresForSample]);
 
     const comparisonData = useMemo(() => scoreAttributes.map(attr => {
         const scores = scoresForSample.map(s => s.scores[attr]);
         const stats = calculateStats(scores);
-        return { attribute: attr.charAt(0).toUpperCase() + attr.slice(1), average: stats.average, stdDev: stats.stdDev, ...scoresForSample.reduce((acc, s) => ({ ...acc, [s.qGraderId]: s.scores[attr] }), {}) };
+        return { attribute: attr.charAt(0).toUpperCase() + attr.slice(1), scoreKey: attr, average: stats.average, stdDev: stats.stdDev, ...scoresForSample.reduce((acc, s) => ({ ...acc, [s.qGraderId]: s.scores[attr] }), {}) };
     }), [scoresForSample, scoreAttributes]);
 
     const descriptorProfile = useMemo(() => {
@@ -678,12 +822,12 @@ const AdjudicationCockpit: React.FC<AdjudicationCockpitProps> = ({ sample, appDa
             <div className="grid grid-cols-1 xl:grid-cols-3 gap-6">
                 <div className="xl:col-span-2 space-y-6">
                     <AtAGlanceMetrics sample={sample} stats={overallStats} graderCount={graders.length} />
-                    <ScoreHeatmap comparisonData={comparisonData} graders={graders} />
+                    <ScoreHeatmap comparisonData={comparisonData} graders={graders.filter(grader => !String(grader.id).startsWith('HJ-'))} headJudgeScores={adjustedScores} />
                     <QualitativeInsights scoresForSample={scoresForSample} graders={graders} />
                 </div>
                 <div className="xl:col-span-1">
                     <div className="sticky top-24">
-                        <FinalizationPanel sample={sample} avgScore={overallStats.average} descriptorProfile={descriptorProfile} onUpdateAdjudication={(data) => onUpdateAdjudication(sample.id, data)} onBack={onBack} aiAnalysis={aiAnalysis} appData={appData} event={event}/>
+                        <FinalizationPanel sample={sample} avgScore={overallStats.average} qGraderCount={qGraderScoresForSample.length} descriptorProfile={descriptorProfile} adjustedScores={adjustedScores} setAdjustedScores={setAdjustedScores} onUpdateAdjudication={(data) => onUpdateAdjudication(sample.id, data)} onBack={onBack} aiAnalysis={aiAnalysis} appData={appData} event={event}/>
                     </div>
                 </div>
             </div>
@@ -755,6 +899,7 @@ const HeadJudgeDashboard: React.FC<HeadJudgeDashboardProps> = ({ currentUser, ap
     const handleBulkImportFile = useCallback(async (event: React.ChangeEvent<HTMLInputElement>, samples: CoffeeSample[]) => {
         const file = event.target.files?.[0];
         if (!file) return;
+        event.target.value = '';
 
         try {
             const text = await file.text();
@@ -821,31 +966,26 @@ const HeadJudgeDashboard: React.FC<HeadJudgeDashboardProps> = ({ currentUser, ap
             return;
         }
 
-        const nextPendingRow = bulkImportRows.find(row => row.importStatus === 'pending' && row.validationErrors.length === 0 && row.matchedSampleId);
-        if (!nextPendingRow) {
+        const pendingRows = bulkImportRows.filter(row => row.importStatus === 'pending' && row.validationErrors.length === 0 && row.matchedSampleId);
+        if (pendingRows.length === 0) {
             alert('No pending valid rows left to submit.');
             return;
         }
 
         setBulkImportStatus(prev => ({ ...prev, processing: true, completed: false }));
-        try {
-            await submitBulkImportRow(nextPendingRow);
-            setBulkImportStatus(prev => ({
-                processing: false,
-                completed: true,
-                successCount: prev.successCount + 1,
-                errorCount: prev.errorCount,
-            }));
-        } catch (error) {
-            const message = error instanceof Error ? error.message : 'Failed to save score.';
-            setBulkImportRows(prev => prev.map(existing => existing.rowNumber === nextPendingRow.rowNumber ? { ...existing, importStatus: 'error', importMessage: message } : existing));
-            setBulkImportStatus(prev => ({
-                processing: false,
-                completed: true,
-                successCount: prev.successCount,
-                errorCount: prev.errorCount + 1,
-            }));
+        let successCount = 0;
+        let errorCount = 0;
+        for (const row of pendingRows) {
+            try {
+                await submitBulkImportRow(row);
+                successCount += 1;
+            } catch (error) {
+                const message = error instanceof Error ? error.message : 'Failed to save score.';
+                setBulkImportRows(prev => prev.map(existing => existing.rowNumber === row.rowNumber ? { ...existing, importStatus: 'error', importMessage: message } : existing));
+                errorCount += 1;
+            }
         }
+        setBulkImportStatus(prev => ({ processing: false, completed: true, successCount: prev.successCount + successCount, errorCount: prev.errorCount + errorCount }));
     }, [selectedEvent, bulkImportRows, submitBulkImportRow]);
 
     const fetchReevaluationRequests = useCallback(async (eventId?: string) => {
@@ -1310,6 +1450,21 @@ const HeadJudgeDashboard: React.FC<HeadJudgeDashboardProps> = ({ currentUser, ap
         return [];
     }, [selectedEvent, appData.samples]);
 
+    const exportBulkScoreCsv = () => {
+        const escapeCell = (value: string) => `"${value.replace(/"/g, '""')}"`;
+        const rows = [
+            ['Sample ID', 'Blind Code', ...BULK_SCORE_FIELDS.map(field => field.label), 'Notes'],
+            ...samplesForEvent.map(sample => [String(sample.id), sample.blindCode || '', ...BULK_SCORE_FIELDS.map(() => ''), '']),
+        ];
+        const csv = rows.map(row => row.map(escapeCell).join(',')).join('\r\n');
+        const url = URL.createObjectURL(new Blob(['\ufeff', csv], { type: 'text/csv;charset=utf-8' }));
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `head-judge-samples-${selectedEvent?.id || 'event'}.csv`;
+        link.click();
+        URL.revokeObjectURL(url);
+    };
+
     // Merge fetched server-submitted scores for the selected event with local appData
     const mergedAppData = useMemo(() => {
         if (!selectedEvent) return appData;
@@ -1471,6 +1626,7 @@ const HeadJudgeDashboard: React.FC<HeadJudgeDashboardProps> = ({ currentUser, ap
                                         <div className="p-4 border border-blue-200 bg-blue-50 rounded-lg">
                                             <h4 className="text-lg font-semibold text-gray-900">Bulk Score Import</h4>
                                             <p className="text-sm text-gray-700 mt-1">Upload a CSV to submit Head Judge scores for this event. Scores are saved only — judgement remains unlocked until you lock it manually from each sample.</p>
+                                            <Button type="button" variant="secondary" className="mt-3 inline-flex items-center gap-2" onClick={exportBulkScoreCsv} disabled={samplesForEvent.length === 0 || bulkImportStatus.processing}><Download size={16} /> Export Samples CSV</Button>
                                         </div>
 
                                         <div className="grid grid-cols-1 md:grid-cols-3 gap-4 items-end">
@@ -1490,14 +1646,14 @@ const HeadJudgeDashboard: React.FC<HeadJudgeDashboardProps> = ({ currentUser, ap
                                             </div>
                                             <div className="flex items-center gap-2">
                                                 <Button onClick={handleBulkImportSubmit} disabled={bulkImportRows.length === 0 || bulkImportStatus.processing}>
-                                                    {bulkImportStatus.processing ? 'Submitting...' : 'Submit Next Pending'}
+                                                    {bulkImportStatus.processing ? 'Submitting...' : 'Submit Valid Scores'}
                                                 </Button>
                                                 <Button variant="secondary" onClick={resetBulkImportState} disabled={bulkImportStatus.processing}>Clear</Button>
                                             </div>
                                         </div>
 
                                         <p className="text-sm text-gray-600">
-                                            Submit rows one at a time. Each click saves a single sample score and keeps the judgement unlocked.
+                                            Enter the Head Judge's attribute scores in the exported CSV. Valid rows are saved without locking the judgement.
                                         </p>
 
                                         {(bulkImportErrors.length > 0 || bulkImportStatus.completed) && (
@@ -1546,7 +1702,7 @@ const HeadJudgeDashboard: React.FC<HeadJudgeDashboardProps> = ({ currentUser, ap
                                                                     <Button
                                                                         size="sm"
                                                                         variant="secondary"
-                                                                        disabled={bulkImportStatus.processing || row.importStatus === 'success' || Boolean(row.validationErrors.length > 0 && !row.matchedSampleId)}
+                                                                        disabled={bulkImportStatus.processing || row.importStatus === 'success' || row.validationErrors.length > 0}
                                                                         onClick={async () => {
                                                                             setBulkImportStatus(prev => ({ ...prev, processing: true, completed: false }));
                                                                             try {
