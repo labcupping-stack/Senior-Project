@@ -727,6 +727,53 @@ const AdminDashboard: React.FC<AdminDashboardProps> = (props) => {
         }
     };
 
+    const [selectedSampleIds, setSelectedSampleIds] = useState<string[]>([]);
+    const [isBulkApproving, setIsBulkApproving] = useState(false);
+
+    const isBulkApprovable = (s: CoffeeSample) =>
+        s.approvalStatus === 'PENDING' && (s.sampleType === 'FARMER_REGISTERED' || s.sampleType === 'FARMER_DIRECTREGISTERED');
+
+    const handleBulkApprove = async () => {
+        if (selectedSampleIds.length === 0) return;
+        if (!window.confirm(`Approve ${selectedSampleIds.length} selected sample(s)?`)) return;
+        setIsBulkApproving(true);
+        const approved = new Map<string, any>();
+        let failed = 0;
+        for (const id of selectedSampleIds) {
+            try {
+                const response = await fetch(`${BACKEND_URL}/api/samples/${id}/approve`, {
+                    method: 'POST',
+                    headers: {
+                        'Authorization': `Bearer ${localStorage.getItem('token')}`,
+                        'Content-Type': 'application/json',
+                    },
+                    credentials: 'include',
+                });
+                if (response.ok) approved.set(String(id), await response.json());
+                else failed++;
+            } catch {
+                failed++;
+            }
+        }
+        setAppData(prevData => ({
+            ...prevData,
+            samples: prevData.samples.map(s => {
+                const result = approved.get(String(s.id));
+                return result ? { ...s, approvalStatus: 'APPROVED', ...(result.blindCode && { blindCode: result.blindCode }) } : s;
+            })
+        }));
+        setSelectedSampleIds([]);
+        setIsBulkApproving(false);
+        const lines = Array.from(approved.entries()).map(([id, result], i) => {
+            const note = result.sampleType === 'FARMER_DIRECTREGISTERED'
+                ? `Sample approved! Blind code assigned: ${result.blindCode}`
+                : 'Sample approved! Blind code will be assigned when you add it to an event.';
+            return `${i + 1}. Sample #${id}: ${note}`;
+        });
+        if (failed) lines.push(`${failed} sample(s) failed to approve.`);
+        alert(lines.join('\n'));
+    };
+
     const handleDeclineSample = async (sampleId: string | number) => {
         try {
             const response = await fetch(`${BACKEND_URL}/api/samples/${sampleId}/decline`, {
@@ -1462,6 +1509,21 @@ const AdminDashboard: React.FC<AdminDashboardProps> = (props) => {
                 <div className="flex justify-between items-center mb-4">
                     <h3 className="text-xl font-bold">All Coffee Samples</h3>
                     <div className="flex items-center gap-2">
+                        {(() => {
+                            const approvableIds = filteredSamples.filter(isBulkApprovable).map(s => String(s.id));
+                            if (approvableIds.length === 0) return null;
+                            const allSelected = approvableIds.every(id => selectedSampleIds.includes(id));
+                            return (
+                                <>
+                                    <Button size="sm" variant="secondary" className="w-44 whitespace-nowrap justify-center" onClick={() => setSelectedSampleIds(allSelected ? [] : approvableIds)}>
+                                        {allSelected ? 'Clear Selection' : 'Select All Pending'}
+                                    </Button>
+                                    <Button size="sm" className="w-44 whitespace-nowrap justify-center" onClick={handleBulkApprove} disabled={selectedSampleIds.length === 0 || isBulkApproving}>
+                                        {isBulkApproving ? 'Approving...' : `Approve Selected (${selectedSampleIds.length})`}
+                                    </Button>
+                                </>
+                            );
+                        })()}
                         <span className="text-sm text-text-light">Filter sample by selected event:</span>
                         <Select value={sampleEventFilter} onChange={e => setSampleEventFilter(e.target.value)}>
                             <option value="all">All Events</option>
@@ -1513,6 +1575,15 @@ const AdminDashboard: React.FC<AdminDashboardProps> = (props) => {
                                             </span>
                                         </td>
                                         <td className="p-2">
+                                            {isBulkApprovable(sample) && (
+                                                <input
+                                                    type="checkbox"
+                                                    className="mr-2 align-middle"
+                                                    checked={selectedSampleIds.includes(String(sample.id))}
+                                                    onChange={e => setSelectedSampleIds(prev => e.target.checked ? [...prev, String(sample.id)] : prev.filter(id => id !== String(sample.id)))}
+                                                    aria-label="Select sample for bulk approval"
+                                                />
+                                            )}
                                             <span 
                                                 onClick={() => {
                                                     if (isPending && (sample.sampleType === 'FARMER_REGISTERED' || sample.sampleType === 'FARMER_DIRECTREGISTERED')) {

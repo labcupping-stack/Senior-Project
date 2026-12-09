@@ -6,7 +6,7 @@ import { Card } from '../ui/Card';
 import { Button } from '../ui/Button';
 import { Label } from '../ui/Label';
 import { Modal } from '../ui/Modal';
-import { CheckCircle, FileClock, Minus, Plus, Save, Coffee, ChevronLeft, X, Lock, Trophy, LogOut, Sparkles, BarChart2, Upload, FileSpreadsheet, AlertCircle } from 'lucide-react';
+import { CheckCircle, FileClock, Minus, Plus, Save, Coffee, ChevronLeft, X, Lock, Trophy, LogOut, Sparkles, BarChart2, Upload, FileSpreadsheet, AlertCircle, Download } from 'lucide-react';
 import { useNavigate, useLocation, useParams } from 'react-router-dom';
 
 // FIX: Add type definitions for SpeechRecognition API to the global window object to resolve TypeScript errors.
@@ -223,8 +223,8 @@ const buildCsvHeaderMap = (headers: string[]) => {
 const getCsvCell = (row: string[], headerMap: Map<string, number>, candidates: string[]) => {
     for (const candidate of candidates) {
         const index = headerMap.get(normalizeCsvHeader(candidate));
-        if (index !== undefined) {
-            return row[index]?.trim() ?? '';
+        if (index !== undefined && (row[index]?.trim() ?? '') !== '') {
+            return row[index].trim();
         }
     }
     return '';
@@ -243,7 +243,7 @@ const scoreFieldCandidates: Record<BulkImportFieldKey, string[]> = {
     overall: ['Overall'],
 };
 
-const sampleReferenceCandidates = ['Sample ID', 'SampleId', 'sample_id', 'sample'];
+const sampleReferenceCandidates = ['Sample ID', 'SampleId', 'sample_id', 'sample', 'Blind Code', 'BlindCode', 'blind_code'];
 const notesCandidates = ['Notes', 'Note', 'Comments', 'Comment', 'Tasting Notes', 'TastingNotes'];
 
 const resolveSampleMatch = (reference: string, samples: CoffeeSample[]) => {
@@ -622,6 +622,7 @@ const QGraderDashboard: React.FC<QGraderDashboardProps> = ({ currentUser, appDat
     const [bulkImportFileName, setBulkImportFileName] = useState('');
     const [bulkImportRows, setBulkImportRows] = useState<BulkImportPreviewRow[]>([]);
     const [bulkImportErrors, setBulkImportErrors] = useState<string[]>([]);
+    const [bulkImportProgress, setBulkImportProgress] = useState<{ current: number; total: number } | null>(null);
     const [bulkImportStatus, setBulkImportStatus] = useState<{ processing: boolean; completed: boolean; successCount: number; errorCount: number }>({ processing: false, completed: false, successCount: 0, errorCount: 0 });
     const [isAIModalOpen, setIsAIModalOpen] = useState(false);
     const [aiAnalysis, setAiAnalysis] = useState<string>('');
@@ -649,6 +650,21 @@ const QGraderDashboard: React.FC<QGraderDashboardProps> = ({ currentUser, appDat
         setSelectedEvent(null);
         setSelectedSample(null);
     }, [activeTab]);
+
+    const handleExportSampleCsv = useCallback(() => {
+        if (!bulkImportEvent || bulkImportSamples.length === 0) return;
+        const escapeCell = (value: string) => /[",\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
+        const header = ['Sample ID', 'Blind Code', ...BULK_SCORE_FIELDS.map(field => field.label), 'Notes'];
+        const lines = bulkImportSamples.map(sample => [String(sample.id), String(sample.blindCode || ''), ...BULK_SCORE_FIELDS.map(() => ''), ''].map(escapeCell).join(','));
+        const csv = [header.map(escapeCell).join(','), ...lines].join('\n');
+        const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+        const url = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = `${String(bulkImportEvent.name).replace(/[^a-z0-9]+/gi, '_')}_score_sample.csv`;
+        link.click();
+        URL.revokeObjectURL(url);
+    }, [bulkImportEvent, bulkImportSamples]);
 
     useEffect(() => {
         setBulkImportRows([]);
@@ -772,6 +788,13 @@ const QGraderDashboard: React.FC<QGraderDashboardProps> = ({ currentUser, appDat
         }
     }, [bulkImportEvent, bulkImportSamples]);
 
+    const handleRemoveBulkImportFile = useCallback(() => {
+        setBulkImportRows([]);
+        setBulkImportErrors([]);
+        setBulkImportFileName('');
+        setBulkImportStatus({ processing: false, completed: false, successCount: 0, errorCount: 0 });
+    }, []);
+
     const submitBulkImportRow = useCallback(async (row: BulkImportPreviewRow) => {
         if (!bulkImportEvent) {
             throw new Error('Select an event first.');
@@ -845,6 +868,38 @@ const QGraderDashboard: React.FC<QGraderDashboardProps> = ({ currentUser, appDat
             }));
         }
     }, [bulkImportEvent, bulkImportRows, submitBulkImportRow]);
+
+    const handleBulkImportSubmitAll = useCallback(async () => {
+        const pendingRows = bulkImportRows.filter(row => row.importStatus === 'pending' && row.validationErrors.length === 0 && row.matchedSampleId);
+        if (pendingRows.length === 0) {
+            alert('No pending valid rows left to submit.');
+            return;
+        }
+
+        let successCount = 0;
+        let errorCount = 0;
+        setBulkImportStatus(prev => ({ ...prev, processing: true, completed: false }));
+        setBulkImportProgress({ current: 0, total: pendingRows.length });
+        for (let i = 0; i < pendingRows.length; i++) {
+            const row = pendingRows[i];
+            try {
+                await submitBulkImportRow(row);
+                successCount++;
+            } catch (error) {
+                const message = error instanceof Error ? error.message : 'Failed to save score.';
+                setBulkImportRows(prev => prev.map(existing => existing.rowNumber === row.rowNumber ? { ...existing, importStatus: 'error', importMessage: message } : existing));
+                errorCount++;
+            }
+            setBulkImportProgress({ current: i + 1, total: pendingRows.length });
+        }
+        setBulkImportStatus(prev => ({
+            processing: false,
+            completed: true,
+            successCount: prev.successCount + successCount,
+            errorCount: prev.errorCount + errorCount,
+        }));
+        setBulkImportProgress(null);
+    }, [bulkImportRows, submitBulkImportRow]);
 
     // Samples come from the server as `sampleObjects` on each event. Do not use appData.samples.
     const samplesForEvent = useMemo(() => {
@@ -1344,6 +1399,16 @@ const QGraderDashboard: React.FC<QGraderDashboardProps> = ({ currentUser, appDat
                                                 <span>{bulkImportFileName || 'Choose a CSV file with score rows'}</span>
                                                 <input type="file" accept=".csv,text/csv" className="hidden" onChange={handleBulkImportFile} disabled={!bulkImportEvent} />
                                             </label>
+                                            {bulkImportFileName && (
+                                                <button
+                                                    type="button"
+                                                    onClick={handleRemoveBulkImportFile}
+                                                    disabled={bulkImportStatus.processing}
+                                                    className="inline-flex items-center gap-1 text-xs font-semibold text-red-600 hover:text-red-700 disabled:opacity-50"
+                                                >
+                                                    <X size={14} /> Remove file
+                                                </button>
+                                            )}
                                         </div>
                                     </div>
 
@@ -1367,8 +1432,52 @@ const QGraderDashboard: React.FC<QGraderDashboardProps> = ({ currentUser, appDat
                                         </div>
                                     )}
 
-                                    <div className="mt-6 flex items-center gap-3">
-                                        <Button onClick={handleBulkImportSubmit} disabled={!bulkImportEvent || bulkImportRows.length === 0 || bulkImportStatus.processing}>
+                                    {bulkImportSamples.length > 0 && bulkImportEvent && (
+                                        <div className="mt-4 rounded-lg border border-gray-200 p-3">
+                                            <div className="flex items-center justify-between gap-3 flex-wrap">
+                                                <div>
+                                                    <div className="text-sm font-semibold text-gray-700">Sample CSV layout</div>
+                                                    <p className="text-xs text-gray-500">Each Sample ID is paired with its blind code. Fill in the scores, then upload the file.</p>
+                                                </div>
+                                                <Button variant="secondary" onClick={handleExportSampleCsv}>
+                                                    <Download size={16} className="mr-2" />
+                                                    Export Sample CSV
+                                                </Button>
+                                            </div>
+                                            <div className="mt-3 overflow-x-auto">
+                                                <table className="w-full text-xs">
+                                                    <thead>
+                                                        <tr className="border-b border-border bg-background">
+                                                            <th className="py-1 px-2 text-left font-semibold">Sample ID</th>
+                                                            <th className="py-1 px-2 text-left font-semibold">Blind Code</th>
+                                                            {BULK_SCORE_FIELDS.map(field => <th key={field.key} className="py-1 px-2 text-center font-semibold">{field.label}</th>)}
+                                                            <th className="py-1 px-2 text-left font-semibold">Notes</th>
+                                                        </tr>
+                                                    </thead>
+                                                    <tbody>
+                                                        {bulkImportSamples.slice(0, 5).map(sample => (
+                                                            <tr key={sample.id} className="border-b border-border text-gray-500">
+                                                                <td className="py-1 px-2 font-mono">{sample.id}</td>
+                                                                <td className="py-1 px-2 font-mono">{sample.blindCode || '-'}</td>
+                                                                {BULK_SCORE_FIELDS.map(field => <td key={field.key} className="py-1 px-2 text-center">0-10</td>)}
+                                                                <td className="py-1 px-2">optional</td>
+                                                            </tr>
+                                                        ))}
+                                                    </tbody>
+                                                </table>
+                                                {bulkImportSamples.length > 5 && <div className="mt-1 text-xs text-gray-400">+{bulkImportSamples.length - 5} more rows in the exported file</div>}
+                                            </div>
+                                        </div>
+                                    )}
+
+                                    <div className="mt-6 flex items-center gap-3 flex-wrap">
+                                        <Button
+                                            onClick={handleBulkImportSubmitAll}
+                                            disabled={!bulkImportEvent || bulkImportRows.every(row => row.importStatus !== 'pending' || row.validationErrors.length > 0) || bulkImportStatus.processing}
+                                        >
+                                            {bulkImportProgress ? `Submitting ${bulkImportProgress.current}/${bulkImportProgress.total}...` : 'Submit All'}
+                                        </Button>
+                                        <Button variant="secondary" onClick={handleBulkImportSubmit} disabled={!bulkImportEvent || bulkImportRows.length === 0 || bulkImportStatus.processing}>
                                             {bulkImportStatus.processing ? 'Submitting...' : 'Submit Next Pending'}
                                         </Button>
                                         <Button
@@ -1394,6 +1503,17 @@ const QGraderDashboard: React.FC<QGraderDashboardProps> = ({ currentUser, appDat
                                             {bulkImportStatus.completed ? `${bulkImportStatus.successCount} saved, ${bulkImportStatus.errorCount} failed` : 'Rows are validated after upload.'}
                                         </div>
                                     </div>
+                                    {bulkImportProgress && (
+                                        <div className="mt-4" role="status" aria-live="polite">
+                                            <div className="flex items-center gap-2 text-sm text-gray-700">
+                                                <span className="inline-block h-4 w-4 animate-spin rounded-full border-2 border-primary border-t-transparent" />
+                                                Submitting scores {bulkImportProgress.current} of {bulkImportProgress.total}. Please keep this page open.
+                                            </div>
+                                            <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-gray-200">
+                                                <div className="h-full bg-primary transition-all" style={{ width: `${(bulkImportProgress.current / bulkImportProgress.total) * 100}%` }} />
+                                            </div>
+                                        </div>
+                                    )}
                                 </Card>
 
                                 {bulkImportRows.length > 0 && (
